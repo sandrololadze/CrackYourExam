@@ -12358,39 +12358,28 @@ const begrippen = {
 
 <script>
 // ═══════ ACCESS CONTROL ═══════
-const ADMIN_PW = 'qws1lrbqR0QQ';
+// Wachtwoord en codes worden op de server gecontroleerd (api/codes.js)
+let adminPassword = '';
+let adminCodes = [];
 
-// Codes zijn opgeslagen in JSONBin (gedeeld voor alle gebruikers)
-const JSONBIN_BIN_ID = '6a1c5bf1ddf5aa59f77c35e0';
-const JSONBIN_ACCESS_KEY = '$2a$10$.rOkBGRra.CsLZdSOBwdheXVqO.ZNhUD0grmehXafi9bH04xnCQgS';
-const JSONBIN_URL = `https://api.jsonbin.io/v3/b/${JSONBIN_BIN_ID}`;
-
-async function getCodes() {
+async function codesApi(action, extra = {}) {
+  let resp, data;
   try {
-    const res = await fetch(JSONBIN_URL + '/latest', {
-      headers: { 'X-Access-Key': JSONBIN_ACCESS_KEY }
+    resp = await fetch('/api/codes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...extra })
     });
-    const data = await res.json();
-    return data.record;
+    data = await resp.json();
   } catch (e) {
-    console.error('Fout bij ophalen codes:', e);
-    return [];
+    throw new Error('Geen verbinding. Probeer opnieuw.');
   }
+  if (!resp.ok) throw new Error(data.error?.message || 'Er ging iets mis.');
+  return data;
 }
 
-async function saveCodes(codes) {
-  try {
-    await fetch(JSONBIN_URL, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Access-Key': JSONBIN_ACCESS_KEY
-      },
-      body: JSON.stringify(codes)
-    });
-  } catch (e) {
-    console.error('Fout bij opslaan codes:', e);
-  }
+function escCode(s) {
+  return String(s ?? '').replace(/[&<>"']/g, ch => '&#' + ch.charCodeAt(0) + ';');
 }
 
 async function tryUnlock() {
@@ -12412,26 +12401,15 @@ async function tryUnlock() {
   }
 
   err.textContent = '⏳ Controleren…';
-  const codes = await getCodes();
-  const match = codes.find(c => c.code === input && !c.used);
-
-  if (match) {
-    match.used   = true;
-    match.usedBy = name;
-    match.usedAt = new Date().toLocaleString('nl-BE');
-    await saveCodes(codes);
+  try {
+    await codesApi('unlock', { code: input, name });
     localStorage.setItem('samenvattingen_unlocked', '1');
     localStorage.setItem('samenvattingen_name', name);
     document.getElementById('lockScreen').style.display = 'none';
     document.getElementById('lockScreen').style.pointerEvents = 'none';
     err.textContent = '';
-  } else {
-    const alreadyUsed = codes.find(c => c.code === input && c.used);
-    if (alreadyUsed) {
-      err.textContent = '❌ Deze code is al gebruikt door iemand anders.';
-    } else {
-      err.textContent = '❌ Ongeldige code. Probeer opnieuw.';
-    }
+  } catch (e) {
+    err.textContent = '❌ ' + e.message;
     document.getElementById('codeInput').value = '';
     document.getElementById('codeInput').focus();
   }
@@ -12443,6 +12421,9 @@ function showAdminLogin() {
 }
 
 function closeAdmin() {
+  adminPassword = '';
+  adminCodes = [];
+  document.getElementById('codeList').innerHTML = '';
   document.getElementById('adminPanel').style.display = 'none';
   document.getElementById('adminLoginSection').style.display = 'block';
   document.getElementById('adminDashboard').style.display = 'none';
@@ -12450,18 +12431,25 @@ function closeAdmin() {
   document.getElementById('adminLoginError').textContent = '';
 }
 
-function adminLogin() {
-  if (document.getElementById('adminPwInput').value === ADMIN_PW) {
+async function adminLogin() {
+  const pw = document.getElementById('adminPwInput').value;
+  const err = document.getElementById('adminLoginError');
+  err.textContent = '⏳ Controleren…';
+  try {
+    adminCodes = (await codesApi('list', { password: pw })).codes;
+    adminPassword = pw;
+    err.textContent = '';
+    document.getElementById('adminPwInput').value = '';
     document.getElementById('adminLoginSection').style.display = 'none';
     document.getElementById('adminDashboard').style.display = 'block';
     renderCodes();
-  } else {
-    document.getElementById('adminLoginError').textContent = '❌ Fout wachtwoord.';
+  } catch (e) {
+    err.textContent = '❌ ' + e.message;
   }
 }
 
-async function renderCodes() {
-  const codes = await getCodes();
+function renderCodes() {
+  const codes = adminCodes;
   const list = document.getElementById('codeList');
   if (codes.length === 0) {
     list.innerHTML = '<p style="color:#94a3b8;font-size:0.85rem;text-align:center;">Geen codes aangemaakt.</p>';
@@ -12470,30 +12458,28 @@ async function renderCodes() {
   list.innerHTML = codes.map((c, i) => `
     <div style="display:flex;align-items:center;gap:8px;background:${c.used ? '#fef2f2' : '#f0fdf4'};border:1px solid ${c.used ? '#fecaca' : '#bbf7d0'};border-radius:8px;padding:10px 12px;">
       <span style="font-size:0.8rem;">${c.used ? '🔴' : '🟢'}</span>
-      <span style="flex:1;font-family:monospace;font-size:0.95rem;font-weight:600;letter-spacing:1px;color:${c.used ? '#94a3b8' : '#0f172a'};text-decoration:${c.used ? 'line-through' : 'none'};">${c.code}</span>
-      <span style="font-size:0.72rem;color:${c.used ? '#ef4444' : '#16a34a'};font-weight:600;">${c.used ? `Gebruikt door ${c.usedBy || '?'} op ${c.usedAt || '?'}` : 'Beschikbaar'}</span>
-      ${!c.used ? `<button onclick="copyCode('${c.code}')" style="padding:5px 10px;background:#0d9488;color:white;border:none;border-radius:6px;font-size:0.75rem;cursor:pointer;">📋</button>` : ''}
+      <span style="flex:1;font-family:monospace;font-size:0.95rem;font-weight:600;letter-spacing:1px;color:${c.used ? '#94a3b8' : '#0f172a'};text-decoration:${c.used ? 'line-through' : 'none'};">${escCode(c.code)}</span>
+      <span style="font-size:0.72rem;color:${c.used ? '#ef4444' : '#16a34a'};font-weight:600;">${c.used ? `Gebruikt door ${escCode(c.usedBy || '?')} op ${escCode(c.usedAt || '?')}` : 'Beschikbaar'}</span>
+      ${!c.used ? `<button onclick="copyCode(adminCodes[${i}].code)" style="padding:5px 10px;background:#0d9488;color:white;border:none;border-radius:6px;font-size:0.75rem;cursor:pointer;">📋</button>` : ''}
       <button onclick="deleteCode(${i})" style="padding:5px 10px;background:#ef4444;color:white;border:none;border-radius:6px;font-size:0.75rem;cursor:pointer;">🗑️</button>
     </div>`).join('');
 }
 
-async function generateCode() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-  let code = '';
-  for (let i = 0; i < 8; i++) code += chars[Math.floor(Math.random() * chars.length)];
-  const codes = await getCodes();
-  codes.push({ code, used: false });
-  await saveCodes(codes);
-  renderCodes();
+async function adminAction(action, extra) {
+  try {
+    adminCodes = (await codesApi(action, { password: adminPassword, ...extra })).codes;
+    renderCodes();
+  } catch (e) {
+    alert('❌ ' + e.message);
+  }
+}
+
+function generateCode() {
+  return adminAction('generate');
 }
 
 async function deleteCode(i) {
-  if (confirm('Code verwijderen?')) {
-    const codes = await getCodes();
-    codes.splice(i, 1);
-    await saveCodes(codes);
-    renderCodes();
-  }
+  if (confirm('Code verwijderen?')) await adminAction('delete', { code: adminCodes[i].code });
 }
 
 function copyCode(code) {
